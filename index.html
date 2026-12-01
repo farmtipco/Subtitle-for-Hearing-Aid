@@ -209,7 +209,9 @@
       list-style: none;
     }
 
-    .voice-panel summary::-webkit-details-marker { display: none; }
+    .voice-panel summary::-webkit-details-marker {
+      display: none;
+    }
 
     .voice-count {
       color: var(--muted);
@@ -283,12 +285,15 @@
       cursor: pointer;
     }
 
-    .voice-remove:hover { color: #f2a4a4; }
+    .voice-remove:hover {
+      color: #f2a4a4;
+    }
 
     .voice-empty {
       color: var(--muted);
       font-size: 11px;
     }
+
     .transcript-card {
       width: 100%;
       min-height: 250px;
@@ -478,13 +483,17 @@
       </section>
       <details class="voice-panel" id="voicePanel">
         <summary>Voice memory <span class="voice-count" id="profileCount">0 saved voices</span></summary>
-        <p class="voice-help">Record a five-second sample and label it with the speaker’s name. Voice signatures stay in this browser; the recording is discarded. Matching is approximate, so use a quiet room and the same microphone.</p>
+        <p class="voice-help">Record a five-second sample and label it with the speaker’s name. Voice signatures stay in
+          this browser; the recording is discarded. Matching is approximate, so use a quiet room and the same
+          microphone.</p>
         <div class="voice-enroll">
           <label for="speakerName" class="sr-only">Speaker name</label>
-          <input class="voice-name-input" id="speakerName" type="text" maxlength="40" autocomplete="off" placeholder="Name label (for example, Alex)">
+          <input class="voice-name-input" id="speakerName" type="text" maxlength="40" autocomplete="off"
+            placeholder="Name label (for example, Alex)">
           <button class="text-button" id="recordVoiceButton" type="button">Record voice</button>
         </div>
-        <p class="voice-status" id="voiceStatus" role="status" aria-live="polite">Add a voice profile to identify speakers. Unmatched speech appears as Unknown.</p>
+        <p class="voice-status" id="voiceStatus" role="status" aria-live="polite">Add a voice profile to identify
+          speakers. Unmatched speech appears as Unknown.</p>
         <ul class="voice-profiles" id="speakerProfiles" aria-label="Saved voice profiles"></ul>
       </details>
       <p class="notice" id="notice" role="alert"></p>
@@ -676,7 +685,7 @@
       try {
         voiceStatus.textContent = "Requesting microphone access…";
         session = await openVoiceSession();
-        const endTime = Date.now() + 5000;
+        const endTime = Date.now() + 10000;
         while (Date.now() < endTime) {
           const feature = readVoiceFeature(session);
           if (feature) frames.push(feature);
