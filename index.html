@@ -188,6 +188,107 @@
       padding: 0 32px 0 12px;
     }
 
+    .voice-panel {
+      width: 100%;
+      margin-top: 18px;
+      padding: 16px 18px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: rgba(22, 25, 23, .72);
+    }
+
+    .voice-panel summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      color: #d7dcd7;
+      font-size: 13px;
+      font-weight: 650;
+      cursor: pointer;
+      list-style: none;
+    }
+
+    .voice-panel summary::-webkit-details-marker { display: none; }
+
+    .voice-count {
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 400;
+    }
+
+    .voice-help {
+      margin: 12px 0;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.55;
+    }
+
+    .voice-enroll {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .voice-name-input {
+      flex: 1 1 180px;
+      min-width: 0;
+      min-height: 40px;
+      padding: 0 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #101211;
+      color: #f3f5f2;
+      font-size: 12px;
+    }
+
+    .voice-name-input:focus-visible,
+    .voice-remove:focus-visible {
+      outline: 2px solid white;
+      outline-offset: 2px;
+    }
+
+    .voice-status {
+      min-height: 18px;
+      margin: 10px 0 0;
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .voice-profiles {
+      display: grid;
+      gap: 6px;
+      margin: 10px 0 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .voice-profile-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, .035);
+      color: #d7dcd7;
+      font-size: 12px;
+    }
+
+    .voice-remove {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .voice-remove:hover { color: #f2a4a4; }
+
+    .voice-empty {
+      color: var(--muted);
+      font-size: 11px;
+    }
     .transcript-card {
       width: 100%;
       min-height: 250px;
@@ -375,6 +476,17 @@
           <span id="finalText"></span><span class="interim" id="interimText"></span>
         </div>
       </section>
+      <details class="voice-panel" id="voicePanel">
+        <summary>Voice memory <span class="voice-count" id="profileCount">0 saved voices</span></summary>
+        <p class="voice-help">Record a five-second sample and label it with the speaker’s name. Voice signatures stay in this browser; the recording is discarded. Matching is approximate, so use a quiet room and the same microphone.</p>
+        <div class="voice-enroll">
+          <label for="speakerName" class="sr-only">Speaker name</label>
+          <input class="voice-name-input" id="speakerName" type="text" maxlength="40" autocomplete="off" placeholder="Name label (for example, Alex)">
+          <button class="text-button" id="recordVoiceButton" type="button">Record voice</button>
+        </div>
+        <p class="voice-status" id="voiceStatus" role="status" aria-live="polite">Add a voice profile to identify speakers. Unmatched speech appears as Unknown.</p>
+        <ul class="voice-profiles" id="speakerProfiles" aria-label="Saved voice profiles"></ul>
+      </details>
       <p class="notice" id="notice" role="alert"></p>
       <footer>Speech recognition is provided by your browser. Availability and audio processing vary by browser.
       </footer>
@@ -392,14 +504,283 @@
     const placeholder = document.getElementById("placeholder");
     const finalText = document.getElementById("finalText");
     const interimText = document.getElementById("interimText");
+    const speakerNameInput = document.getElementById("speakerName");
+    const recordVoiceButton = document.getElementById("recordVoiceButton");
+    const voiceStatus = document.getElementById("voiceStatus");
+    const profileCount = document.getElementById("profileCount");
+    const speakerProfilesList = document.getElementById("speakerProfiles");
+    const PROFILE_STORAGE_KEY = "say.voiceProfiles.v1";
+    const SPECTRUM_BANDS = 24;
+    const MATCH_THRESHOLD = 0.9;
     let recognition;
     let isListening = false;
+    let isRecordingProfile = false;
+    let voiceSession = null;
+    let voiceSampleTimer = null;
+    let voiceFrames = [];
+
+    function loadVoiceProfiles() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(PROFILE_STORAGE_KEY) || "[]");
+        return Array.isArray(saved) ? saved.filter(profile =>
+          typeof profile.name === "string" && Array.isArray(profile.spectrum)
+        ) : [];
+      } catch (error) {
+        return [];
+      }
+    }
+
+    let savedProfiles = loadVoiceProfiles();
+
+    function saveVoiceProfiles() {
+      try {
+        localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(savedProfiles));
+        renderVoiceProfiles();
+        return true;
+      } catch (error) {
+        voiceStatus.textContent = "Couldn’t save voice memory in this browser. Try opening the app from localhost.";
+        return false;
+      }
+    }
+
+    function normalizeVector(values) {
+      const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
+      return magnitude > 0 ? values.map(value => value / magnitude) : values;
+    }
+
+    function estimatePitch(samples, sampleRate) {
+      const stride = 4;
+      const decimated = [];
+      for (let index = 0; index < samples.length; index += stride) decimated.push(samples[index]);
+      const rate = sampleRate / stride;
+      const minLag = Math.max(2, Math.floor(rate / 350));
+      const maxLag = Math.min(Math.floor(rate / 75), decimated.length - 2);
+      let bestLag = 0;
+      let bestCorrelation = 0;
+      for (let lag = minLag; lag <= maxLag; lag += 1) {
+        let cross = 0;
+        let energyA = 0;
+        let energyB = 0;
+        for (let index = 0; index < decimated.length - lag; index += 2) {
+          const a = decimated[index];
+          const b = decimated[index + lag];
+          cross += a * b;
+          energyA += a * a;
+          energyB += b * b;
+        }
+        const correlation = cross / Math.sqrt(energyA * energyB || 1);
+        if (correlation > bestCorrelation) {
+          bestCorrelation = correlation;
+          bestLag = lag;
+        }
+      }
+      return bestCorrelation > 0.35 && bestLag ? rate / bestLag : 0;
+    }
+
+    function readVoiceFeature(session) {
+      const timeData = new Float32Array(session.analyser.fftSize);
+      const frequencyData = new Float32Array(session.analyser.frequencyBinCount);
+      session.analyser.getFloatTimeDomainData(timeData);
+      let energy = 0;
+      for (const sample of timeData) energy += sample * sample;
+      const rms = Math.sqrt(energy / timeData.length);
+      if (rms < 0.008) return null;
+
+      session.analyser.getFloatFrequencyData(frequencyData);
+      const binWidth = session.audioContext.sampleRate / session.analyser.fftSize;
+      const spectrum = [];
+      const minFrequency = 90;
+      const maxFrequency = Math.min(4200, session.audioContext.sampleRate / 2);
+      for (let band = 0; band < SPECTRUM_BANDS; band += 1) {
+        const low = minFrequency * Math.pow(maxFrequency / minFrequency, band / SPECTRUM_BANDS);
+        const high = minFrequency * Math.pow(maxFrequency / minFrequency, (band + 1) / SPECTRUM_BANDS);
+        const start = Math.max(1, Math.floor(low / binWidth));
+        const end = Math.min(frequencyData.length, Math.max(start + 1, Math.ceil(high / binWidth)));
+        let bandEnergy = 0;
+        let count = 0;
+        for (let bin = start; bin < end; bin += 1) {
+          if (Number.isFinite(frequencyData[bin])) {
+            bandEnergy += Math.max(0, frequencyData[bin] + 100);
+            count += 1;
+          }
+        }
+        spectrum.push(count ? bandEnergy / count : 0);
+      }
+      return {
+        spectrum: normalizeVector(spectrum),
+        pitch: estimatePitch(timeData, session.audioContext.sampleRate),
+      };
+    }
+
+    async function openVoiceSession() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error("Microphone capture requires a secure browser page.");
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      let audioContext;
+      try {
+        const AudioContextType = window.AudioContext || window.webkitAudioContext;
+        audioContext = new AudioContextType();
+        await audioContext.resume();
+        const source = audioContext.createMediaStreamSource(stream);
+        const analyser = audioContext.createAnalyser();
+        analyser.fftSize = 2048;
+        analyser.smoothingTimeConstant = 0;
+        source.connect(analyser);
+        return { stream, audioContext, analyser };
+      } catch (error) {
+        stream.getTracks().forEach(track => track.stop());
+        if (audioContext && audioContext.state !== "closed") await audioContext.close();
+        throw error;
+      }
+    }
+
+    async function closeVoiceSession(session) {
+      if (!session) return;
+      session.stream.getTracks().forEach(track => track.stop());
+      if (session.audioContext.state !== "closed") await session.audioContext.close();
+    }
+
+    function averageFeatures(features) {
+      if (!features.length) return null;
+      const spectrum = new Array(SPECTRUM_BANDS).fill(0);
+      let pitchTotal = 0;
+      let pitchCount = 0;
+      features.forEach(feature => {
+        feature.spectrum.forEach((value, index) => { spectrum[index] += value; });
+        if (feature.pitch > 0) {
+          pitchTotal += feature.pitch;
+          pitchCount += 1;
+        }
+      });
+      return {
+        spectrum: normalizeVector(spectrum.map(value => value / features.length)),
+        pitch: pitchCount ? pitchTotal / pitchCount : 0,
+      };
+    }
+
+    async function recordVoiceProfile() {
+      const name = speakerNameInput.value.trim();
+      if (!name) {
+        voiceStatus.textContent = "Enter the speaker’s name before recording.";
+        speakerNameInput.focus();
+        return;
+      }
+      if (isRecordingProfile || isListening) return;
+
+      isRecordingProfile = true;
+      recordVoiceButton.disabled = true;
+      listenButton.disabled = true;
+      const frames = [];
+      let session;
+      try {
+        voiceStatus.textContent = "Requesting microphone access…";
+        session = await openVoiceSession();
+        const endTime = Date.now() + 5000;
+        while (Date.now() < endTime) {
+          const feature = readVoiceFeature(session);
+          if (feature) frames.push(feature);
+          voiceStatus.textContent = `Recording ${name}… speak naturally for ${Math.ceil((endTime - Date.now()) / 1000)}s`;
+          await new Promise(resolve => setTimeout(resolve, 120));
+        }
+        if (frames.length < 8) throw new Error("Not enough clear speech was captured. Try again in a quieter place.");
+
+        const captured = averageFeatures(frames);
+        const existingIndex = savedProfiles.findIndex(profile => profile.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+        if (existingIndex >= 0) {
+          const existing = savedProfiles[existingIndex];
+          const oldWeight = Math.max(1, existing.samples || 1);
+          const newWeight = frames.length;
+          const combinedSpectrum = existing.spectrum.map((value, index) =>
+            (value * oldWeight + captured.spectrum[index] * newWeight) / (oldWeight + newWeight)
+          );
+          const combinedPitch = existing.pitch && captured.pitch
+            ? (existing.pitch * oldWeight + captured.pitch * newWeight) / (oldWeight + newWeight)
+            : existing.pitch || captured.pitch;
+          savedProfiles[existingIndex] = {
+            ...existing,
+            spectrum: normalizeVector(combinedSpectrum),
+            pitch: combinedPitch,
+            samples: oldWeight + newWeight,
+          };
+        } else {
+          savedProfiles.push({
+            id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+            name,
+            spectrum: captured.spectrum,
+            pitch: captured.pitch,
+            samples: frames.length,
+          });
+        }
+        if (saveVoiceProfiles()) voiceStatus.textContent = `Saved ${name} in this browser’s voice memory. Audio was discarded.`;
+      } catch (error) {
+        voiceStatus.textContent = error.message || "Couldn’t record this voice. Check microphone permission and try again.";
+      } finally {
+        await closeVoiceSession(session);
+        isRecordingProfile = false;
+        recordVoiceButton.disabled = false;
+        listenButton.disabled = !SpeechRecognition;
+      }
+    }
+
+    function startVoiceMonitor() {
+      if (voiceSession) return Promise.resolve();
+      return openVoiceSession().then(session => {
+        voiceSession = session;
+        voiceFrames = [];
+        voiceSampleTimer = window.setInterval(() => {
+          const feature = readVoiceFeature(voiceSession);
+          if (feature) voiceFrames.push({ at: Date.now(), feature });
+          const cutoff = Date.now() - 7000;
+          voiceFrames = voiceFrames.filter(frame => frame.at >= cutoff);
+        }, 200);
+      });
+    }
+
+    async function stopVoiceMonitor() {
+      window.clearInterval(voiceSampleTimer);
+      voiceSampleTimer = null;
+      const session = voiceSession;
+      voiceSession = null;
+      await closeVoiceSession(session);
+      voiceFrames = [];
+    }
+
+    function cosineSimilarity(left, right) {
+      if (!Array.isArray(left) || left.length !== right.length) return -1;
+      return left.reduce((sum, value, index) => sum + value * right[index], 0);
+    }
+
+    function identifyCurrentSpeaker() {
+      if (!savedProfiles.length) return "Unknown";
+      const cutoff = Date.now() - 4000;
+      const recentFeatures = voiceFrames.filter(frame => frame.at >= cutoff).map(frame => frame.feature);
+      const current = averageFeatures(recentFeatures);
+      if (!current) return "Unknown";
+
+      let bestProfile = null;
+      let bestScore = -1;
+      savedProfiles.forEach(profile => {
+        const spectralScore = cosineSimilarity(current.spectrum, profile.spectrum);
+        const pitchScore = current.pitch && profile.pitch
+          ? Math.exp(-Math.abs(Math.log(current.pitch / profile.pitch)) / 0.55)
+          : 0.5;
+        const score = spectralScore * 0.82 + pitchScore * 0.18;
+        if (score > bestScore) {
+          bestScore = score;
+          bestProfile = profile;
+        }
+      });
+      return bestProfile && bestScore >= MATCH_THRESHOLD ? bestProfile.name : "Unknown";
+    }
 
     function setListening(listening) {
       isListening = listening;
       listenButton.setAttribute("aria-pressed", String(listening));
       buttonText.textContent = listening ? "Stop listening" : "Start listening";
       language.disabled = listening;
+      recordVoiceButton.disabled = listening || isRecordingProfile;
+      listenButton.disabled = isRecordingProfile || (!SpeechRecognition && !listening);
       status.dataset.state = listening ? "listening" : "idle";
       statusText.textContent = listening ? "Listening live" : "Ready when you are";
     }
@@ -412,6 +793,39 @@
       if (recognition && isListening) recognition.stop();
     }
 
+    function renderVoiceProfiles() {
+      profileCount.textContent = `${savedProfiles.length} saved voice${savedProfiles.length === 1 ? "" : "s"}`;
+      speakerProfilesList.replaceChildren();
+      if (savedProfiles.length === 0) {
+        const empty = document.createElement("li");
+        empty.className = "voice-empty";
+        empty.textContent = "No saved voice profiles yet.";
+        speakerProfilesList.append(empty);
+        return;
+      }
+      savedProfiles.forEach(profile => {
+        const row = document.createElement("li");
+        row.className = "voice-profile-row";
+        const name = document.createElement("span");
+        name.textContent = profile.name;
+        const remove = document.createElement("button");
+        remove.className = "voice-remove";
+        remove.type = "button";
+        remove.textContent = "Remove";
+        remove.setAttribute("aria-label", `Remove ${profile.name} voice profile`);
+        remove.addEventListener("click", function () {
+          savedProfiles = savedProfiles.filter(item => item.id !== profile.id);
+          saveVoiceProfiles();
+          voiceStatus.textContent = `Removed ${profile.name} from this browser’s voice memory.`;
+        });
+        row.append(name, remove);
+        speakerProfilesList.append(row);
+      });
+    }
+
+    renderVoiceProfiles();
+    recordVoiceButton.addEventListener("click", recordVoiceProfile);
+
     if (!SpeechRecognition) {
       listenButton.disabled = true;
       listenButton.title = "Speech recognition is not supported in this browser";
@@ -423,17 +837,20 @@
 
       recognition.onstart = function () {
         setListening(true);
-        notice.textContent = "";
+        notice.textContent = savedProfiles.length
+          ? "Speaker matching is approximate; unmatched voices appear as Unknown."
+          : "No voice profiles saved yet. Captions will be labeled Unknown.";
       };
 
       recognition.onresult = function (event) {
         let interim = "";
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
-          const text = event.results[i][0].transcript;
-          if (event.results[i].isFinal) {
-            finalText.textContent += text + " ";
-          } else {
-            interim += text;
+        for (let index = event.resultIndex; index < event.results.length; index += 1) {
+          const text = event.results[index][0].transcript.trim();
+          const speaker = identifyCurrentSpeaker();
+          if (event.results[index].isFinal && text) {
+            finalText.textContent += `${speaker}: ${text} `;
+          } else if (text) {
+            interim = `${speaker}: ${text}`;
           }
         }
         interimText.textContent = interim;
@@ -456,23 +873,31 @@
         setListening(false);
         interimText.textContent = "";
         showText();
+        stopVoiceMonitor();
       };
 
-      listenButton.addEventListener("click", function () {
+      listenButton.addEventListener("click", async function () {
         notice.textContent = "";
         if (isListening) {
           stopListening();
           return;
         }
+        listenButton.disabled = true;
         recognition.lang = language.value;
+        try {
+          await startVoiceMonitor();
+        } catch (error) {
+          notice.textContent = "Voice matching is unavailable; captions will use Unknown. Check microphone access.";
+        }
         try {
           recognition.start();
         } catch (error) {
+          await stopVoiceMonitor();
+          setListening(false);
           notice.textContent = "Couldn’t start speech recognition. Wait a moment and try again.";
         }
       });
     }
-
     const transcriptCard = document.getElementById("transcriptCard");
     const fullscreenButton = document.getElementById("fullscreenButton");
 
