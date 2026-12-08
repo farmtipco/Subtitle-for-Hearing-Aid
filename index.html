@@ -330,7 +330,7 @@
       min-height: 100%;
       display: flex;
       flex-direction: column;
-      justify-content: center;
+      justify-content: flex-start;
       overflow: auto;
       padding: clamp(24px, 6vw, 72px);
       border: 0;
@@ -370,6 +370,7 @@
       font-size: clamp(18px, 2.5vw, 23px);
       line-height: 1.7;
       overflow-wrap: anywhere;
+      white-space: pre-line;
     }
 
     .transcript-placeholder {
@@ -857,7 +858,12 @@
           const text = event.results[index][0].transcript.trim();
           const speaker = identifyCurrentSpeaker();
           if (event.results[index].isFinal && text) {
-            finalText.textContent += `${speaker}: ${text} `;
+            const previousSpeaker = finalText.dataset.lastSpeaker || "";
+            const speakerChanged = finalText.textContent && previousSpeaker !== speaker;
+            const separator = speakerChanged ? "\n" : (finalText.textContent ? " " : "");
+            const label = !finalText.textContent || speakerChanged ? `${speaker}: ` : "";
+            finalText.textContent += `${separator}${label}${text}`;
+            finalText.dataset.lastSpeaker = speaker;
           } else if (text) {
             interim = `${speaker}: ${text}`;
           }
@@ -931,6 +937,7 @@
 
     document.getElementById("clearButton").addEventListener("click", function () {
       finalText.textContent = "";
+      finalText.dataset.lastSpeaker = "";
       interimText.textContent = "";
       showText();
       notice.textContent = "";
