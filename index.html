@@ -308,6 +308,8 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
       padding-bottom: 17px;
       border-bottom: 1px solid var(--line);
     }
@@ -324,6 +326,26 @@
       line-height: 1;
     }
 
+    .font-size-control {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--muted);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .font-size-control input {
+      width: clamp(90px, 14vw, 150px);
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .font-size-control output {
+      min-width: 40px;
+      color: #e8ece8;
+      font-variant-numeric: tabular-nums;
+    }
     .transcript-card:fullscreen {
       width: 100%;
       height: 100%;
@@ -346,7 +368,7 @@
     }
 
     .transcript-card:fullscreen .transcript {
-      font-size: clamp(32px, 7vw, 88px);
+      font-size: var(--caption-font-size, clamp(32px, 7vw, 88px));
       line-height: 1.35;
     }
 
@@ -367,7 +389,7 @@
       min-height: 170px;
       padding-top: 21px;
       color: #e8ece8;
-      font-size: clamp(18px, 2.5vw, 23px);
+      font-size: var(--caption-font-size, clamp(18px, 2.5vw, 23px));
       line-height: 1.7;
       overflow-wrap: anywhere;
       white-space: pre-line;
@@ -473,6 +495,10 @@
       <section id="transcriptCard" class="transcript-card" aria-label="Live transcript">
         <div class="transcript-head">
           <span class="transcript-label">Live transcript</span>
+          <label class="font-size-control" for="captionFontSize">Text size
+            <input id="captionFontSize" type="range" min="18" max="72" step="1" value="24" aria-label="Subtitle text size">
+            <output id="captionFontSizeValue" for="captionFontSize">24px</output>
+          </label>
           <button class="text-button fullscreen-button" id="fullscreenButton" type="button"
             aria-label="Show captions in full screen" aria-pressed="false" title="Full screen captions">⛶</button>
           <button class="text-button" id="clearButton" type="button">Clear</button>
@@ -870,6 +896,7 @@
         }
         interimText.textContent = interim;
         showText();
+        scrollFullscreenToLatest();
       };
 
       recognition.onerror = function (event) {
@@ -916,6 +943,26 @@
     const transcriptCard = document.getElementById("transcriptCard");
     const fullscreenButton = document.getElementById("fullscreenButton");
 
+    const captionFontSizeInput = document.getElementById("captionFontSize");
+    const captionFontSizeValue = document.getElementById("captionFontSizeValue");
+
+    function scrollFullscreenToLatest() {
+      if (document.fullscreenElement !== transcriptCard) return;
+      requestAnimationFrame(function () {
+        transcriptCard.scrollTop = transcriptCard.scrollHeight;
+      });
+    }
+
+    function updateCaptionFontSize() {
+      const size = `${captionFontSizeInput.value}px`;
+      transcriptCard.style.setProperty("--caption-font-size", size);
+      captionFontSizeValue.value = size;
+      captionFontSizeValue.textContent = size;
+      scrollFullscreenToLatest();
+    }
+
+    captionFontSizeInput.addEventListener("input", updateCaptionFontSize);
+    updateCaptionFontSize();
     fullscreenButton.addEventListener("click", async function () {
       try {
         if (document.fullscreenElement === transcriptCard) {
@@ -933,6 +980,7 @@
       fullscreenButton.setAttribute("aria-pressed", String(isFullscreen));
       fullscreenButton.setAttribute("aria-label", isFullscreen ? "Exit full screen captions" : "Show captions in full screen");
       fullscreenButton.title = isFullscreen ? "Exit full screen (Esc)" : "Full screen captions";
+      scrollFullscreenToLatest();
     });
 
     document.getElementById("clearButton").addEventListener("click", function () {
