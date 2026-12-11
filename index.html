@@ -245,6 +245,7 @@
     }
 
     .voice-name-input:focus-visible,
+    .voice-color:focus-visible,
     .voice-remove:focus-visible {
       outline: 2px solid white;
       outline-offset: 2px;
@@ -275,6 +276,31 @@
       background: rgba(255, 255, 255, .035);
       color: #d7dcd7;
       font-size: 12px;
+    }
+
+    .voice-profile-actions {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .voice-color {
+      width: 23px;
+      height: 23px;
+      padding: 2px;
+      border: 1px solid var(--line);
+      border-radius: 50%;
+      background: #101211;
+      cursor: pointer;
+    }
+
+    .voice-color::-webkit-color-swatch-wrapper {
+      padding: 0;
+    }
+
+    .voice-color::-webkit-color-swatch {
+      border: 0;
+      border-radius: 50%;
     }
 
     .voice-remove {
@@ -392,15 +418,49 @@
       font-size: var(--caption-font-size, clamp(18px, 2.5vw, 23px));
       line-height: 1.7;
       overflow-wrap: anywhere;
-      white-space: pre-line;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .caption-list {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 12px;
+    }
+
+    .caption-bubble {
+      --speaker-color: hsl(var(--speaker-hue), 75%, 82%);
+      --speaker-background: hsl(var(--speaker-hue), 28%, 20%);
+      --speaker-border: var(--speaker-accent, hsl(var(--speaker-hue), 32%, 36%));
+      max-width: min(88%, 760px);
+      padding: 9px 15px 11px;
+      border: 1px solid var(--speaker-border);
+      border-radius: 5px 17px 17px 17px;
+      background: var(--speaker-background);
+      color: var(--speaker-color);
+      line-height: 1.45;
+    }
+
+    .caption-speaker {
+      display: block;
+      margin-bottom: 2px;
+      font-size: .58em;
+      font-weight: 700;
+      letter-spacing: .03em;
+    }
+
+    .caption-message {
+      display: block;
     }
 
     .transcript-placeholder {
       color: #626a64;
     }
 
-    .interim {
-      color: #87918a;
+    .caption-bubble.interim {
+      opacity: .7;
     }
 
     .sr-only {
@@ -505,7 +565,8 @@
         </div>
         <div class="transcript" id="transcript" aria-live="polite" aria-atomic="false">
           <span class="transcript-placeholder" id="placeholder">Your captions will show up here...</span>
-          <span id="finalText"></span><span class="interim" id="interimText"></span>
+          <div class="caption-list" id="finalText"></div>
+          <div class="caption-list" id="interimText"></div>
         </div>
       </section>
       <details class="voice-panel" id="voicePanel">
@@ -554,6 +615,8 @@
     let voiceSession = null;
     let voiceSampleTimer = null;
     let voiceFrames = [];
+    const speakerColors = new Map();
+    const SPEAKER_HUE_STEP = 137.508;
 
     function loadVoiceProfiles() {
       try {
@@ -577,6 +640,38 @@
         voiceStatus.textContent = "Couldn’t save voice memory in this browser. Try opening the app from localhost.";
         return false;
       }
+    }
+
+    function isHexColor(color) {
+      return typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color);
+    }
+
+    function hueToHex(hue) {
+      const chroma = 0.8 * (1 - Math.abs(2 * 0.65 - 1));
+      const section = hue / 60;
+      const second = chroma * (1 - Math.abs(section % 2 - 1));
+      let components;
+      if (section < 1) components = [chroma, second, 0];
+      else if (section < 2) components = [second, chroma, 0];
+      else if (section < 3) components = [0, chroma, second];
+      else if (section < 4) components = [0, second, chroma];
+      else if (section < 5) components = [second, 0, chroma];
+      else components = [chroma, 0, second];
+      const match = 0.65 - chroma / 2;
+      return `#${components.map(value => Math.round((value + match) * 255).toString(16).padStart(2, "0")).join("")}`;
+    }
+
+    function hexToHue(color) {
+      const channels = color.slice(1).match(/.{2}/g).map(channel => parseInt(channel, 16) / 255);
+      const maximum = Math.max(...channels);
+      const minimum = Math.min(...channels);
+      const delta = maximum - minimum;
+      if (!delta) return 0;
+      let hue;
+      if (maximum === channels[0]) hue = ((channels[1] - channels[2]) / delta) % 6;
+      else if (maximum === channels[1]) hue = (channels[2] - channels[0]) / delta + 2;
+      else hue = (channels[0] - channels[1]) / delta + 4;
+      return (hue * 60 + 360) % 360;
     }
 
     function normalizeVector(values) {
@@ -822,7 +917,41 @@
     }
 
     function showText() {
-      placeholder.hidden = Boolean(finalText.textContent || interimText.textContent);
+      placeholder.hidden = Boolean(finalText.childElementCount || interimText.childElementCount);
+    }
+
+    function getSpeakerColor(speaker) {
+      const key = speaker.toLocaleLowerCase();
+      const profile = savedProfiles.find(item => item.name.toLocaleLowerCase() === key);
+      if (profile && isHexColor(profile.color)) return profile.color;
+      if (!speakerColors.has(key)) {
+        speakerColors.set(key, hueToHex((speakerColors.size * SPEAKER_HUE_STEP) % 360));
+      }
+      return speakerColors.get(key);
+    }
+
+    function updateCaptionBubbleColor(bubble, speaker) {
+      const color = getSpeakerColor(speaker);
+      bubble.style.setProperty("--speaker-hue", hexToHue(color));
+      bubble.style.setProperty("--speaker-accent", color);
+    }
+
+    function createCaptionBubble(speaker, text, isInterim) {
+      const bubble = document.createElement("div");
+      bubble.className = isInterim ? "caption-bubble interim" : "caption-bubble";
+      bubble.dataset.speaker = speaker.toLocaleLowerCase();
+      updateCaptionBubbleColor(bubble, speaker);
+
+      const label = document.createElement("span");
+      label.className = "caption-speaker";
+      label.textContent = speaker;
+
+      const message = document.createElement("span");
+      message.className = "caption-message";
+      message.textContent = text;
+
+      bubble.append(label, message);
+      return bubble;
     }
 
     function stopListening() {
@@ -844,6 +973,23 @@
         row.className = "voice-profile-row";
         const name = document.createElement("span");
         name.textContent = profile.name;
+        const actions = document.createElement("div");
+        actions.className = "voice-profile-actions";
+        const color = document.createElement("input");
+        color.className = "voice-color";
+        color.type = "color";
+        color.value = getSpeakerColor(profile.name);
+        color.setAttribute("aria-label", `Choose subtitle color for ${profile.name}`);
+        color.title = `Choose subtitle color for ${profile.name}`;
+        color.addEventListener("input", function () {
+          profile.color = color.value;
+          document.querySelectorAll(".caption-bubble").forEach(bubble => {
+            if (bubble.dataset.speaker === profile.name.toLocaleLowerCase()) {
+              updateCaptionBubbleColor(bubble, profile.name);
+            }
+          });
+        });
+        color.addEventListener("change", saveVoiceProfiles);
         const remove = document.createElement("button");
         remove.className = "voice-remove";
         remove.type = "button";
@@ -854,7 +1000,8 @@
           saveVoiceProfiles();
           voiceStatus.textContent = `Removed ${profile.name} from this browser’s voice memory.`;
         });
-        row.append(name, remove);
+        actions.append(color, remove);
+        row.append(name, actions);
         speakerProfilesList.append(row);
       });
     }
@@ -879,22 +1026,24 @@
       };
 
       recognition.onresult = function (event) {
-        let interim = "";
+        interimText.replaceChildren();
         for (let index = event.resultIndex; index < event.results.length; index += 1) {
           const text = event.results[index][0].transcript.trim();
           const speaker = identifyCurrentSpeaker();
           if (event.results[index].isFinal && text) {
             const previousSpeaker = finalText.dataset.lastSpeaker || "";
-            const speakerChanged = finalText.textContent && previousSpeaker !== speaker;
-            const separator = speakerChanged ? "\n" : (finalText.textContent ? " " : "");
-            const label = !finalText.textContent || speakerChanged ? `${speaker}: ` : "";
-            finalText.textContent += `${separator}${label}${text}`;
+            const lastBubble = finalText.lastElementChild;
+            if (lastBubble && previousSpeaker === speaker) {
+              const message = lastBubble.querySelector(".caption-message");
+              message.textContent += ` ${text}`;
+            } else {
+              finalText.append(createCaptionBubble(speaker, text, false));
+            }
             finalText.dataset.lastSpeaker = speaker;
           } else if (text) {
-            interim = `${speaker}: ${text}`;
+            interimText.append(createCaptionBubble(speaker, text, true));
           }
         }
-        interimText.textContent = interim;
         showText();
         scrollFullscreenToLatest();
       };
@@ -913,7 +1062,7 @@
 
       recognition.onend = function () {
         setListening(false);
-        interimText.textContent = "";
+        interimText.replaceChildren();
         showText();
         stopVoiceMonitor();
       };
@@ -984,9 +1133,9 @@
     });
 
     document.getElementById("clearButton").addEventListener("click", function () {
-      finalText.textContent = "";
+      finalText.replaceChildren();
       finalText.dataset.lastSpeaker = "";
-      interimText.textContent = "";
+      interimText.replaceChildren();
       showText();
       notice.textContent = "";
     });
