@@ -463,6 +463,10 @@
       opacity: .7;
     }
 
+    .caption-bubble.recovered {
+      border-style: dashed;
+    }
+
     .sr-only {
       position: absolute;
       width: 1px;
@@ -658,6 +662,7 @@
             label: bubble.querySelector(".caption-speaker")?.textContent || "Unknown",
             text: bubble.querySelector(".caption-message")?.textContent || "",
             startedAt: bubble.dataset.startedAt || String(Date.now()),
+            recovered: bubble.dataset.recovered === "true",
           }))
           .filter(item => item.text);
         localStorage.setItem(TRANSCRIPT_STORAGE_KEY, JSON.stringify(transcript));
@@ -675,6 +680,11 @@
           const label = typeof item.label === "string" ? item.label : "Unknown";
           const bubble = createCaptionBubble(label, item.text, false);
           bubble.dataset.startedAt = String(item.startedAt || Date.now());
+          if (item.recovered) {
+            bubble.classList.add("recovered");
+            bubble.dataset.recovered = "true";
+            bubble.title = "Partial words saved when speech recognition paused";
+          }
           finalText.append(bubble);
         });
         const lastBubble = finalText.lastElementChild;
@@ -683,6 +693,26 @@
       } catch (error) {
         localStorage.removeItem(TRANSCRIPT_STORAGE_KEY);
       }
+    }
+
+    function preserveInterimCaptions() {
+      const interimBubbles = Array.from(interimText.children);
+      interimBubbles.forEach(interimBubble => {
+        const speaker = interimBubble.querySelector(".caption-speaker")?.textContent || "Unknown";
+        const text = interimBubble.querySelector(".caption-message")?.textContent || "";
+        if (!text) return;
+
+        const bubble = createCaptionBubble(speaker, text, false);
+        bubble.classList.add("recovered");
+        bubble.dataset.recovered = "true";
+        bubble.dataset.startedAt = String(Date.now());
+        bubble.title = "Partial words saved when speech recognition paused";
+        finalText.append(bubble);
+        finalText.dataset.lastSpeaker = speaker;
+      });
+      if (interimBubbles.length) persistTranscript();
+      interimText.replaceChildren();
+      showText();
     }
 
     function isHexColor(color) {
@@ -1149,6 +1179,9 @@
       };
 
       recognition.onend = function () {
+        // Keep the last visible partial words when a browser recognition session
+        // ends; otherwise they vanish just before the next session starts.
+        preserveInterimCaptions();
         if (shouldListen) {
           // Some browsers stop a continuous recognition session after a pause
           // or service reconnect. Keep the mic monitor and restart recognition.
