@@ -607,6 +607,7 @@
     const profileCount = document.getElementById("profileCount");
     const speakerProfilesList = document.getElementById("speakerProfiles");
     const PROFILE_STORAGE_KEY = "say.voiceProfiles.v1";
+    const TRANSCRIPT_STORAGE_KEY = "say.transcript.v1";
     const SPECTRUM_BANDS = 24;
     const MATCH_THRESHOLD = 0.92;
     const MATCH_MARGIN = 0.035;
@@ -614,6 +615,9 @@
     const MAX_CAPTION_BUBBLE_MS = 15000;
     let recognition;
     let isListening = false;
+    let shouldListen = false;
+    let restartTimer = null;
+    let restartAttempts = 0;
     let isRecordingProfile = false;
     let voiceSession = null;
     let voiceSampleTimer = null;
@@ -642,6 +646,42 @@
       } catch (error) {
         voiceStatus.textContent = "Couldn’t save voice memory in this browser. Try opening the app from localhost.";
         return false;
+      }
+    }
+
+    function persistTranscript() {
+      try {
+        const transcript = Array.from(finalText.children)
+          .filter(bubble => bubble.classList.contains("caption-bubble") && !bubble.classList.contains("interim"))
+          .map(bubble => ({
+            speaker: bubble.dataset.speaker || "unknown",
+            label: bubble.querySelector(".caption-speaker")?.textContent || "Unknown",
+            text: bubble.querySelector(".caption-message")?.textContent || "",
+            startedAt: bubble.dataset.startedAt || String(Date.now()),
+          }))
+          .filter(item => item.text);
+        localStorage.setItem(TRANSCRIPT_STORAGE_KEY, JSON.stringify(transcript));
+      } catch (error) {
+        notice.textContent = "Captions are visible, but this browser couldn’t save the transcript locally.";
+      }
+    }
+
+    function restoreTranscript() {
+      try {
+        const transcript = JSON.parse(localStorage.getItem(TRANSCRIPT_STORAGE_KEY) || "[]");
+        if (!Array.isArray(transcript)) return;
+        transcript.forEach(item => {
+          if (!item || typeof item.text !== "string" || !item.text) return;
+          const label = typeof item.label === "string" ? item.label : "Unknown";
+          const bubble = createCaptionBubble(label, item.text, false);
+          bubble.dataset.startedAt = String(item.startedAt || Date.now());
+          finalText.append(bubble);
+        });
+        const lastBubble = finalText.lastElementChild;
+        finalText.dataset.lastSpeaker = lastBubble?.querySelector(".caption-speaker")?.textContent || "";
+        showText();
+      } catch (error) {
+        localStorage.removeItem(TRANSCRIPT_STORAGE_KEY);
       }
     }
 
@@ -956,7 +996,31 @@
       return bubble;
     }
 
+    function scheduleRecognitionRestart(delay = 300) {
+      window.clearTimeout(restartTimer);
+      if (!shouldListen) return;
+      if (restartAttempts >= 5) {
+        shouldListen = false;
+        setListening(false);
+        notice.textContent = "Speech recognition kept stopping. Check the connection or browser, then try again.";
+        stopVoiceMonitor();
+        return;
+      }
+      restartAttempts += 1;
+      restartTimer = window.setTimeout(function () {
+        if (!shouldListen) return;
+        try {
+          recognition.start();
+        } catch (error) {
+          scheduleRecognitionRestart(600);
+        }
+      }, delay);
+    }
+
     function stopListening() {
+      shouldListen = false;
+      window.clearTimeout(restartTimer);
+      restartTimer = null;
       if (recognition && isListening) recognition.stop();
     }
 
@@ -1009,6 +1073,7 @@
     }
 
     renderVoiceProfiles();
+    restoreTranscript();
     recordVoiceButton.addEventListener("click", recordVoiceProfile);
 
     if (!SpeechRecognition) {
@@ -1021,6 +1086,7 @@
       recognition.interimResults = true;
 
       recognition.onstart = function () {
+        restartAttempts = 0;
         setListening(true);
         notice.textContent = savedProfiles.length
           ? "Speaker matching is approximate; unmatched voices appear as Unknown."
@@ -1028,11 +1094,19 @@
       };
 
       recognition.onresult = function (event) {
+        // Interim results can be revised. Rebuild the complete interim area from
+        // the browser's current results so an unchanged partial phrase is not lost.
         interimText.replaceChildren();
-        for (let index = event.resultIndex; index < event.results.length; index += 1) {
-          const text = event.results[index][0].transcript.trim();
+        for (let index = 0; index < event.results.length; index += 1) {
+          const result = event.results[index];
+          const text = result[0].transcript.trim();
+          if (!text) continue;
+
           const speaker = identifyCurrentSpeaker();
-          if (event.results[index].isFinal && text) {
+          if (result.isFinal) {
+            // Final results before resultIndex were already committed.
+            if (index < event.resultIndex) continue;
+
             const previousSpeaker = finalText.dataset.lastSpeaker || "";
             const lastBubble = finalText.lastElementChild;
             const bubbleStartedAt = Number(lastBubble?.dataset.startedAt || 0);
@@ -1048,7 +1122,8 @@
               finalText.append(bubble);
             }
             finalText.dataset.lastSpeaker = speaker;
-          } else if (text) {
+            persistTranscript();
+          } else {
             interimText.append(createCaptionBubble(speaker, text, true));
           }
         }
@@ -1065,10 +1140,20 @@
           "no-speech": "No speech was detected. Try speaking a little louder."
         };
         notice.textContent = messages[event.error] || "Speech recognition stopped unexpectedly. Please try again.";
-        if (event.error !== "no-speech") setListening(false);
+        const fatalErrors = ["not-allowed", "service-not-allowed", "audio-capture"];
+        if (fatalErrors.includes(event.error)) {
+          shouldListen = false;
+          setListening(false);
+        }
       };
 
       recognition.onend = function () {
+        if (shouldListen) {
+          // Some browsers stop a continuous recognition session after a pause
+          // or service reconnect. Keep the mic monitor and restart recognition.
+          scheduleRecognitionRestart();
+          return;
+        }
         setListening(false);
         interimText.replaceChildren();
         showText();
@@ -1077,10 +1162,12 @@
 
       listenButton.addEventListener("click", async function () {
         notice.textContent = "";
-        if (isListening) {
+        if (shouldListen) {
           stopListening();
           return;
         }
+        shouldListen = true;
+        restartAttempts = 0;
         listenButton.disabled = true;
         recognition.lang = language.value;
         try {
@@ -1091,6 +1178,7 @@
         try {
           recognition.start();
         } catch (error) {
+          shouldListen = false;
           await stopVoiceMonitor();
           setListening(false);
           notice.textContent = "Couldn’t start speech recognition. Wait a moment and try again.";
@@ -1143,6 +1231,7 @@
     document.getElementById("clearButton").addEventListener("click", function () {
       finalText.replaceChildren();
       finalText.dataset.lastSpeaker = "";
+      localStorage.removeItem(TRANSCRIPT_STORAGE_KEY);
       interimText.replaceChildren();
       showText();
       notice.textContent = "";
