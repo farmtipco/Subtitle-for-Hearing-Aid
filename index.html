@@ -1169,7 +1169,11 @@
           const speaker = identifyCurrentSpeaker();
           const previous = interimSnapshots.get(index);
           if (previous && previous.text !== text) {
-            if (Date.now() - previous.firstSeenAt >= INTERIM_STABILITY_MS) {
+            const previousWords = previous.text.toLocaleLowerCase().replace(/[.,!?…]+$/g, "").trim();
+            const currentWords = text.toLocaleLowerCase().replace(/[.,!?…]+$/g, "").trim();
+            const extendsPrevious = currentWords === previousWords ||
+              currentWords.startsWith(`${previousWords} `);
+            if (!extendsPrevious && Date.now() - previous.firstSeenAt >= INTERIM_STABILITY_MS) {
               appendRecoveredCaption(previous.speaker, previous.text);
               persistTranscript();
             }
