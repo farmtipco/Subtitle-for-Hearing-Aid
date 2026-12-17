@@ -617,6 +617,7 @@
     const MATCH_MARGIN = 0.035;
     const SPEAKER_MATCH_WINDOW_MS = 2400;
     const MAX_CAPTION_BUBBLE_MS = 15000;
+    const INTERIM_STABILITY_MS = 700;
     let recognition;
     let isListening = false;
     let shouldListen = false;
@@ -626,6 +627,7 @@
     let voiceSession = null;
     let voiceSampleTimer = null;
     let voiceFrames = [];
+    const interimSnapshots = new Map();
     const speakerColors = new Map();
     const SPEAKER_HUE_STEP = 137.508;
 
@@ -695,24 +697,29 @@
       }
     }
 
+    function appendRecoveredCaption(speaker, text) {
+      if (!text) return;
+      const bubble = createCaptionBubble(speaker, text, false);
+      bubble.classList.add("recovered");
+      bubble.dataset.recovered = "true";
+      bubble.dataset.startedAt = String(Date.now());
+      bubble.title = "Partial words saved while the browser revised its interim caption";
+      finalText.append(bubble);
+      finalText.dataset.lastSpeaker = speaker;
+    }
+
     function preserveInterimCaptions() {
       const interimBubbles = Array.from(interimText.children);
       interimBubbles.forEach(interimBubble => {
         const speaker = interimBubble.querySelector(".caption-speaker")?.textContent || "Unknown";
         const text = interimBubble.querySelector(".caption-message")?.textContent || "";
-        if (!text) return;
-
-        const bubble = createCaptionBubble(speaker, text, false);
-        bubble.classList.add("recovered");
-        bubble.dataset.recovered = "true";
-        bubble.dataset.startedAt = String(Date.now());
-        bubble.title = "Partial words saved when speech recognition paused";
-        finalText.append(bubble);
-        finalText.dataset.lastSpeaker = speaker;
+        appendRecoveredCaption(speaker, text);
       });
       if (interimBubbles.length) persistTranscript();
+      interimSnapshots.clear();
       interimText.replaceChildren();
       showText();
+      scrollFullscreenToLatest();
     }
 
     function isHexColor(color) {
@@ -1125,23 +1132,24 @@
       };
 
       recognition.onresult = function (event) {
-        // Interim results can be revised. Rebuild the complete interim area from
-        // the browser's current results so an unchanged partial phrase is not lost.
+        // Interim hypotheses can replace earlier words at the same result index.
+        // Keep a short-lived snapshot so a phrase that stayed stable is retained
+        // as a visibly marked partial if the browser later revises it.
         interimText.replaceChildren();
         for (let index = 0; index < event.results.length; index += 1) {
           const result = event.results[index];
           const text = result[0].transcript.trim();
-          if (!text) continue;
 
-          const speaker = identifyCurrentSpeaker();
           if (result.isFinal) {
-            // Final results before resultIndex were already committed.
-            if (index < event.resultIndex) continue;
+            interimSnapshots.delete(index);
+            if (!text || index < event.resultIndex) continue;
 
+            const speaker = identifyCurrentSpeaker();
             const previousSpeaker = finalText.dataset.lastSpeaker || "";
             const lastBubble = finalText.lastElementChild;
             const bubbleStartedAt = Number(lastBubble?.dataset.startedAt || 0);
-            const sameSpeaker = lastBubble && previousSpeaker === speaker;
+            const sameSpeaker = lastBubble && previousSpeaker === speaker &&
+              !lastBubble.classList.contains("recovered");
             const withinBubbleLimit = bubbleStartedAt && Date.now() - bubbleStartedAt < MAX_CAPTION_BUBBLE_MS;
 
             if (sameSpeaker && withinBubbleLimit) {
@@ -1154,9 +1162,22 @@
             }
             finalText.dataset.lastSpeaker = speaker;
             persistTranscript();
-          } else {
-            interimText.append(createCaptionBubble(speaker, text, true));
+            continue;
           }
+
+          if (!text) continue;
+          const speaker = identifyCurrentSpeaker();
+          const previous = interimSnapshots.get(index);
+          if (previous && previous.text !== text) {
+            if (Date.now() - previous.firstSeenAt >= INTERIM_STABILITY_MS) {
+              appendRecoveredCaption(previous.speaker, previous.text);
+              persistTranscript();
+            }
+            interimSnapshots.set(index, { text, speaker, firstSeenAt: Date.now() });
+          } else if (!previous) {
+            interimSnapshots.set(index, { text, speaker, firstSeenAt: Date.now() });
+          }
+          interimText.append(createCaptionBubble(speaker, text, true));
         }
         showText();
         scrollFullscreenToLatest();
