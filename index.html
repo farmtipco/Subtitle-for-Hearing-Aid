@@ -1018,10 +1018,11 @@
     }
 
     function stopListening() {
+      const wasListening = shouldListen || isListening;
       shouldListen = false;
       window.clearTimeout(restartTimer);
       restartTimer = null;
-      if (recognition && isListening) recognition.stop();
+      if (recognition && wasListening) recognition.stop();
     }
 
     function renderVoiceProfiles() {
