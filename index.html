@@ -608,7 +608,10 @@
     const speakerProfilesList = document.getElementById("speakerProfiles");
     const PROFILE_STORAGE_KEY = "say.voiceProfiles.v1";
     const SPECTRUM_BANDS = 24;
-    const MATCH_THRESHOLD = 0.9;
+    const MATCH_THRESHOLD = 0.92;
+    const MATCH_MARGIN = 0.035;
+    const SPEAKER_MATCH_WINDOW_MS = 2400;
+    const MAX_CAPTION_BUBBLE_MS = 15000;
     let recognition;
     let isListening = false;
     let isRecordingProfile = false;
@@ -884,25 +887,24 @@
 
     function identifyCurrentSpeaker() {
       if (!savedProfiles.length) return "Unknown";
-      const cutoff = Date.now() - 4000;
+      const cutoff = Date.now() - SPEAKER_MATCH_WINDOW_MS;
       const recentFeatures = voiceFrames.filter(frame => frame.at >= cutoff).map(frame => frame.feature);
       const current = averageFeatures(recentFeatures);
       if (!current) return "Unknown";
 
-      let bestProfile = null;
-      let bestScore = -1;
-      savedProfiles.forEach(profile => {
+      const rankedProfiles = savedProfiles.map(profile => {
         const spectralScore = cosineSimilarity(current.spectrum, profile.spectrum);
         const pitchScore = current.pitch && profile.pitch
           ? Math.exp(-Math.abs(Math.log(current.pitch / profile.pitch)) / 0.55)
           : 0.5;
-        const score = spectralScore * 0.82 + pitchScore * 0.18;
-        if (score > bestScore) {
-          bestScore = score;
-          bestProfile = profile;
-        }
-      });
-      return bestProfile && bestScore >= MATCH_THRESHOLD ? bestProfile.name : "Unknown";
+        return { profile, score: spectralScore * 0.82 + pitchScore * 0.18 };
+      }).sort((left, right) => right.score - left.score);
+
+      const best = rankedProfiles[0];
+      const runnerUp = rankedProfiles[1];
+      if (!best || best.score < MATCH_THRESHOLD) return "Unknown";
+      if (runnerUp && best.score - runnerUp.score < MATCH_MARGIN) return "Unknown";
+      return best.profile.name;
     }
 
     function setListening(listening) {
@@ -1033,11 +1035,17 @@
           if (event.results[index].isFinal && text) {
             const previousSpeaker = finalText.dataset.lastSpeaker || "";
             const lastBubble = finalText.lastElementChild;
-            if (lastBubble && previousSpeaker === speaker) {
+            const bubbleStartedAt = Number(lastBubble?.dataset.startedAt || 0);
+            const sameSpeaker = lastBubble && previousSpeaker === speaker;
+            const withinBubbleLimit = bubbleStartedAt && Date.now() - bubbleStartedAt < MAX_CAPTION_BUBBLE_MS;
+
+            if (sameSpeaker && withinBubbleLimit) {
               const message = lastBubble.querySelector(".caption-message");
               message.textContent += ` ${text}`;
             } else {
-              finalText.append(createCaptionBubble(speaker, text, false));
+              const bubble = createCaptionBubble(speaker, text, false);
+              bubble.dataset.startedAt = String(Date.now());
+              finalText.append(bubble);
             }
             finalText.dataset.lastSpeaker = speaker;
           } else if (text) {
