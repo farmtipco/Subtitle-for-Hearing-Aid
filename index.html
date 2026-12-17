@@ -671,7 +671,8 @@
         const transcript = JSON.parse(localStorage.getItem(TRANSCRIPT_STORAGE_KEY) || "[]");
         if (!Array.isArray(transcript)) return;
         transcript.forEach(item => {
-          if (!item || typeof item.text !== "string" || !item.text) return;
+          // Ignore interim snapshots saved by the previous experiment.
+          if (!item || item.recovered || typeof item.text !== "string" || !item.text) return;
           const label = typeof item.label === "string" ? item.label : "Unknown";
           const bubble = createCaptionBubble(label, item.text, false);
           bubble.dataset.startedAt = String(item.startedAt || Date.now());
